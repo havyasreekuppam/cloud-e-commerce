@@ -1,0 +1,223 @@
+name: CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types:
+      - completed
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: ecommerce-production
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    name: Build & Push Docker Images
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'push' }}
+    strategy:
+      matrix:
+        service:
+          - gateway-service
+          - user-service
+          - product-service
+          - order-service
+          - payment-service
+          - notification-service
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Build JAR
+        working-directory: services/${{ matrix.service }}
+        run: ./mvnw package -DskipTests -q
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image metadata
+        id: meta
+        run: |
+          SHA_SHORT=$(echo ${{ github.sha }} | cut -c1-7)
+          echo "tags=${{ env.ECR_REGISTRY }}/ecommerce/${{ matrix.service }}:${SHA_SHORT},${{ env.ECR_REGISTRY }}/ecommerce/${{ matrix.service }}:latest" >> $GITHUB_OUTPUT
+          echo "sha_tag=${SHA_SHORT}" >> $GITHUB_OUTPUT
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: services/${{ matrix.service }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=registry,ref=${{ env.ECR_REGISTRY }}/ecommerce/${{ matrix.service }}:latest
+          cache-to: type=inline
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.ECR_REGISTRY }}/ecommerce/${{ matrix.service }}:${{ steps.meta.outputs.sha_tag }}"
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Upload Trivy scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  deploy:
+    name: Deploy to EKS
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    environment: production
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER_NAME }} --region ${{ env.AWS_REGION }}
+
+      - name: Set image tag
+        id: image-tag
+        run: echo "tag=$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Deploy services to EKS
+        run: |
+          SHA_TAG=${{ steps.image-tag.outputs.tag }}
+          ECR=${{ env.ECR_REGISTRY }}
+
+          # Apply namespace and config
+          kubectl apply -f infrastructure/kubernetes/namespace.yml
+          kubectl apply -f infrastructure/kubernetes/configmap.yml
+          kubectl apply -f infrastructure/kubernetes/secrets.yml
+
+          # Deploy infrastructure services
+          kubectl apply -f infrastructure/kubernetes/postgres-statefulset.yml
+          kubectl apply -f infrastructure/kubernetes/redis-deployment.yml
+
+          # Wait for infrastructure
+          kubectl -n ecommerce rollout status statefulset/postgres --timeout=120s
+          kubectl -n ecommerce rollout status deployment/redis --timeout=120s
+
+          # Deploy application services with updated images
+          for service in gateway user product order payment notification; do
+            SERVICE_NAME="${service}-service"
+            kubectl -n ecommerce set image deployment/${SERVICE_NAME} ${SERVICE_NAME}=${ECR}/ecommerce/${SERVICE_NAME}:${SHA_TAG}
+          done
+
+          # Deploy frontend
+          kubectl -n ecommerce set image deployment/frontend frontend=${ECR}/ecommerce/frontend:${SHA_TAG}
+
+          # Apply HPAs
+          kubectl apply -f infrastructure/kubernetes/gateway-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/user-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/product-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/order-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/payment-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/notification-hpa.yml
+          kubectl apply -f infrastructure/kubernetes/frontend-hpa.yml
+
+          # Apply services and ingress
+          kubectl apply -f infrastructure/kubernetes/gateway-service.yml
+          kubectl apply -f infrastructure/kubernetes/user-service.yml
+          kubectl apply -f infrastructure/kubernetes/product-service.yml
+          kubectl apply -f infrastructure/kubernetes/order-service.yml
+          kubectl apply -f infrastructure/kubernetes/payment-service.yml
+          kubectl apply -f infrastructure/kubernetes/notification-service.yml
+          kubectl apply -f infrastructure/kubernetes/frontend-service.yml
+          kubectl apply -f infrastructure/kubernetes/ingress.yml
+
+      - name: Wait for rollouts
+        run: |
+          for service in gateway-service user-service product-service order-service payment-service notification-service frontend; do
+            echo "Waiting for $service rollout..."
+            kubectl -n ecommerce rollout status deployment/${service} --timeout=300s
+          done
+
+      - name: Health check
+        run: |
+          echo "Running health checks..."
+          GATEWAY_URL=$(kubectl -n ecommerce get svc gateway-service -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+          if [ -z "$GATEWAY_URL" ]; then
+            echo "Warning: Could not get gateway URL from LoadBalancer, using port-forward for health check"
+            kubectl -n ecommerce port-forward svc/gateway-service 8080:8080 &
+            PF_PID=$!
+            sleep 5
+            GATEWAY_URL="localhost:8080"
+          fi
+
+          MAX_RETRIES=10
+          RETRY_COUNT=0
+
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://${GATEWAY_URL}/actuator/health || echo "000")
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "Health check passed! Gateway is healthy."
+              break
+            fi
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "Attempt $RETRY_COUNT/$MAX_RETRIES - Status: $HTTP_STATUS. Retrying in 15s..."
+            sleep 15
+          done
+
+          if [ -n "$PF_PID" ]; then
+            kill $PF_PID 2>/dev/null || true
+          fi
+
+          if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
+            echo "Health check failed after $MAX_RETRIES attempts"
+            kubectl -n ecommerce get pods
+            kubectl -n ecommerce describe pods -l app=gateway-service
+            exit 1
+          fi
+
+      - name: Notify deployment success
+        if: success()
+        run: |
+          echo "Deployment successful!"
+          echo "Image tag: ${{ steps.image-tag.outputs.tag }}"
+          echo "Cluster: ${{ env.EKS_CLUSTER_NAME }}"
+          echo "Region: ${{ env.AWS_REGION }}"
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "Deployment failed! Rolling back..."
+          for service in gateway-service user-service product-service order-service payment-service notification-service frontend; do
+            kubectl -n ecommerce rollout undo deployment/${service}
+          done
+          echo "Rollback completed."

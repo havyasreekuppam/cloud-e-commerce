@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+
+option java_package = "com.ecommerce.payment.grpc";
+option java_outer_classname = "PaymentProto";
+option java_multiple_files = true;
+
+package payment;
+
+service PaymentService {
+  rpc ProcessPayment (ProcessPaymentRequest) returns (PaymentResponseProto);
+  rpc GetPaymentStatus (GetPaymentStatusRequest) returns (PaymentResponseProto);
+  rpc RefundPayment (RefundPaymentRequest) returns (PaymentResponseProto);
+}
+
+message ProcessPaymentRequest {
+  string order_id = 1;
+  string user_id = 2;
+  string amount = 3;
+  string method = 4;
+}
+
+message GetPaymentStatusRequest {
+  string payment_id = 1;
+}
+
+message RefundPaymentRequest {
+  string payment_id = 1;
+  string reason = 2;
+}
+
+message PaymentResponseProto {
+  string id = 1;
+  string order_id = 2;
+  string user_id = 3;
+  string amount = 4;
+  string status = 5;
+  string transaction_id = 6;
+  string method = 7;
+  string created_at = 8;
+}

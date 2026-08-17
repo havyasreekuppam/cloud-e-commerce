@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+
+option java_package = "com.ecommerce.order.grpc";
+option java_outer_classname = "OrderProto";
+option java_multiple_files = true;
+
+package order;
+
+service OrderService {
+  rpc GetOrderById (GetOrderByIdRequest) returns (OrderResponse);
+  rpc GetOrdersByUserId (GetOrdersByUserIdRequest) returns (OrderListResponse);
+}
+
+message GetOrderByIdRequest {
+  string order_id = 1;
+}
+
+message GetOrdersByUserIdRequest {
+  string user_id = 1;
+}
+
+message OrderResponse {
+  string order_id = 1;
+  string user_id = 2;
+  repeated OrderItemProto items = 3;
+  double total_amount = 4;
+  string status = 5;
+  string shipping_address = 6;
+  string payment_id = 7;
+  string created_at = 8;
+}
+
+message OrderItemProto {
+  string item_id = 1;
+  string product_id = 2;
+  string product_name = 3;
+  int32 quantity = 4;
+  double price = 5;
+  double subtotal = 6;
+}
+
+message OrderListResponse {
+  repeated OrderResponse orders = 1;
+}

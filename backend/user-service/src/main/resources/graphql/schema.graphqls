@@ -1,0 +1,39 @@
+type Query {
+    getUserById(id: ID!): User
+    getAllUsers(page: Int! = 0, size: Int! = 20): [User!]!
+}
+
+type Mutation {
+    updateUser(id: ID!, input: UpdateUserInput!): User
+}
+
+type User {
+    id: ID!
+    name: String!
+    email: String!
+    phone: String
+    address: String
+    role: Role!
+    status: Status!
+    profilePicture: String
+    createdAt: String
+    updatedAt: String
+}
+
+input UpdateUserInput {
+    name: String
+    phone: String
+    address: String
+    profilePicture: String
+}
+
+enum Role {
+    CUSTOMER
+    ADMIN
+}
+
+enum Status {
+    ACTIVE
+    INACTIVE
+    SUSPENDED
+}

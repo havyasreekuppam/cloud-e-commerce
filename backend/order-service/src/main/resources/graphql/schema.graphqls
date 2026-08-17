@@ -1,0 +1,50 @@
+type Query {
+    getOrderById(orderId: ID!): Order
+    getOrdersByUserId(userId: ID!): [Order!]!
+}
+
+type Order {
+    id: ID!
+    userId: ID!
+    items: [OrderItem!]!
+    totalAmount: Float!
+    status: OrderStatus!
+    shippingAddress: String!
+    paymentId: ID
+    createdAt: String
+    updatedAt: String
+}
+
+type OrderItem {
+    id: ID!
+    productId: ID!
+    productName: String!
+    quantity: Int!
+    price: Float!
+    subtotal: Float!
+}
+
+type Cart {
+    id: ID!
+    userId: ID!
+    items: [CartItem!]!
+    totalAmount: Float!
+    createdAt: String
+    updatedAt: String
+}
+
+type CartItem {
+    id: ID!
+    productId: ID!
+    productName: String!
+    quantity: Int!
+    price: Float!
+}
+
+enum OrderStatus {
+    PENDING
+    CONFIRMED
+    SHIPPED
+    DELIVERED
+    CANCELLED
+}

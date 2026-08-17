@@ -1,0 +1,51 @@
+type Query {
+    getProductById(id: String!): Product
+    getAllProducts(page: Int, size: Int): [Product!]!
+    searchProducts(keyword: String!, page: Int, size: Int): [Product!]!
+}
+
+type Product {
+    id: ID!
+    name: String!
+    description: String
+    price: Float!
+    stock: Int!
+    categoryId: String
+    categoryName: String
+    imageUrl: String
+    rating: Float
+    status: ProductStatus!
+    createdAt: String
+    updatedAt: String
+}
+
+type Category {
+    id: ID!
+    name: String!
+    description: String
+    parentCategoryId: String
+    imageUrl: String
+    createdAt: String
+}
+
+enum ProductStatus {
+    ACTIVE
+    INACTIVE
+    OUT_OF_STOCK
+}
+
+type Mutation {
+    createProduct(input: ProductInput!): Product!
+    updateProduct(id: String!, input: ProductInput!): Product!
+    deleteProduct(id: String!): Boolean!
+}
+
+input ProductInput {
+    name: String!
+    description: String
+    price: Float!
+    stock: Int!
+    categoryId: String
+    imageUrl: String
+    status: ProductStatus
+}
